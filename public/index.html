@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Relay</title>
+<meta name="theme-color" content="#FAFBFB">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" href="/icons/favicon.png">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div id="app" class="app" hidden>
+  <header class="bar">
+    <a class="brand" href="/" aria-label="Relay">
+      <img src="/img/symbole.webp" alt="" class="brand-symbol">
+      <img src="/img/texte.webp" alt="Relay" class="brand-text">
+    </a>
+    <div class="spacer"></div>
+    <div class="segmented" role="tablist" aria-label="Vue">
+      <button type="button" role="tab" id="tab-box" aria-selected="true">Boîte <span class="count" id="box-count"></span></button>
+      <button type="button" role="tab" id="tab-archive" aria-selected="false">Archive</button>
+    </div>
+    <button type="button" class="icon-btn" id="pin-btn" hidden aria-label="Épingler une mini fenêtre au-dessus des autres" title="Épingler au premier plan">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l-1 6 4 3v2H6v-2l4-3zM12 15v6"/></svg>
+    </button>
+    <button type="button" class="me-chip" id="me-btn" aria-label="Réglages de cet appareil">
+      <span class="dot" id="me-dot"></span><span id="me-name"></span>
+    </button>
+  </header>
+
+  <main>
+    <section id="view-box" class="view">
+      <form class="composer" id="composer" autocomplete="off">
+        <label class="sr-only" for="compose-text">Texte, commande ou lien à envoyer</label>
+        <textarea id="compose-text" rows="2" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="Colle, tape ou dépose un fichier…"></textarea>
+        <div class="attachments" id="attachments"></div>
+        <div class="progress" id="progress" hidden><span id="progress-bar"></span></div>
+        <div class="composer-foot">
+          <span class="hint" id="compose-hint">Envoyer à</span>
+          <label class="file-pick">
+            <input type="file" id="file-input" multiple>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.5l-8.5 8.5a5 5 0 0 1-7-7L14 5.5a3.3 3.3 0 0 1 4.7 4.7L10.2 18.7a1.7 1.7 0 0 1-2.4-2.4L15.5 8.6"/></svg>
+            <span>Fichier</span>
+          </label>
+        </div>
+        <div class="targets" id="targets"></div>
+      </form>
+
+      <div class="notif-banner" id="notif-banner" hidden>
+        <span>Être prévenu quand quelque chose arrive</span>
+        <button type="button" id="notif-enable">Activer</button>
+        <button type="button" class="icon-btn" id="notif-close" aria-label="Masquer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+
+      <div class="section-head">
+        <h2 id="box-title">Pour cet appareil</h2>
+        <span class="muted" id="box-sub"></span>
+      </div>
+      <ul class="cards" id="box-list"></ul>
+    </section>
+
+    <section id="view-archive" class="view" hidden>
+      <p class="muted small archive-note" id="archive-note"></p>
+      <div class="segmented wide" role="tablist" aria-label="Filtre">
+        <button type="button" data-filter="all" aria-selected="true">Tout</button>
+        <button type="button" data-filter="in" aria-selected="false">Reçus</button>
+        <button type="button" data-filter="sent" aria-selected="false">Envoyés</button>
+      </div>
+      <div id="archive-list"></div>
+    </section>
+  </main>
+</div>
+
+<div id="setup" class="setup" hidden>
+  <form class="setup-card" id="setup-form">
+    <img src="/img/logo.webp" alt="Relay" class="setup-logo">
+    <h1>Quel est cet appareil ?</h1>
+    <label class="field">
+      <span>Nom</span>
+      <input id="setup-name" required maxlength="40" placeholder="Mac, Pixel, Debian…">
+    </label>
+    <fieldset class="field">
+      <legend>Type</legend>
+      <div class="kind-row" id="setup-kinds"></div>
+    </fieldset>
+    <fieldset class="field">
+      <legend>Couleur</legend>
+      <div class="color-row" id="setup-colors"></div>
+    </fieldset>
+    <button type="submit" class="primary">Commencer</button>
+  </form>
+</div>
+
+<dialog id="settings" class="sheet">
+  <form method="dialog" class="sheet-body" id="settings-form">
+    <h2>Cet appareil</h2>
+    <label class="field"><span>Nom</span><input id="set-name" maxlength="40" required></label>
+    <fieldset class="field"><legend>Type</legend><div class="kind-row" id="set-kinds"></div></fieldset>
+    <fieldset class="field"><legend>Couleur</legend><div class="color-row" id="set-colors"></div></fieldset>
+    <div class="field">
+      <span>Notifications</span>
+      <button type="button" class="secondary" id="set-notif">Activer les notifications</button>
+      <span class="muted small" id="set-notif-state"></span>
+    </div>
+    <div class="sheet-actions">
+      <button type="button" class="danger" id="set-forget">Oublier cet appareil</button>
+      <span class="spacer"></span>
+      <button value="cancel" class="secondary">Fermer</button>
+      <button type="submit" value="save" class="primary" id="set-save">Enregistrer</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="resend" class="sheet">
+  <form method="dialog" class="sheet-body">
+    <h2>Renvoyer à</h2>
+    <div class="targets" id="resend-targets"></div>
+    <div class="sheet-actions"><span class="spacer"></span><button value="cancel" class="secondary">Annuler</button></div>
+  </form>
+</dialog>
+
+<div class="drop-overlay" id="drop-overlay" hidden>
+  <div class="drop-overlay-inner">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M7 9l5-5 5 5M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/></svg>
+    <span>Dépose pour préparer l'envoi</span>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="/app.js" type="module"></script>
+</body>
+</html>

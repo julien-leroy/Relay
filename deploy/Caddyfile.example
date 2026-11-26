@@ -1,0 +1,25 @@
+# Option 1 (recommandée) : vrai nom de domaine pointant vers l'IP locale du Debian,
+# certificat Let's Encrypt par validation DNS (Caddy compilé avec le module de ton
+# hébergeur DNS, ex. caddy-dns/ovh ou caddy-dns/cloudflare).
+relay.mondomaine.fr {
+	tls {
+		dns cloudflare {env.CF_API_TOKEN}
+	}
+	request_body {
+		max_size 50GB
+	}
+	reverse_proxy 127.0.0.1:8787 {
+		flush_interval -1
+	}
+}
+
+# Option 2 : certificat interne de Caddy (installer sa racine sur chaque appareil).
+# relay.lan, 192.168.1.10 {
+# 	tls internal
+# 	request_body {
+# 		max_size 50GB
+# 	}
+# 	reverse_proxy 127.0.0.1:8787 {
+# 		flush_interval -1
+# 	}
+# }
