@@ -26,7 +26,6 @@ fs.mkdirSync(FILES_DIR, { recursive: true });
 // ---------- Base de données ----------
 const db = new Database(path.join(DATA_DIR, 'relay.db'));
 db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
 db.exec(`
 CREATE TABLE IF NOT EXISTS devices (
   id TEXT PRIMARY KEY,
@@ -40,8 +39,8 @@ CREATE TABLE IF NOT EXISTS devices (
 CREATE TABLE IF NOT EXISTS items (
   id TEXT PRIMARY KEY,
   sender_id TEXT NOT NULL,
-  target TEXT,
-  type TEXT NOT NULL,
+  target TEXT,               -- 'all' (benne commune) ou 'some' (voir item_targets)
+  type TEXT NOT NULL,        -- text | link | file
   text TEXT,
   file_name TEXT,
   file_size INTEGER,
@@ -52,8 +51,12 @@ CREATE TABLE IF NOT EXISTS items (
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS items_target ON items(target);
-CREATE INDEX IF NOT EXISTS items_sender ON items(sender_id);
+CREATE INDEX IF NOT EXISTS items_created ON items(created_at);
+CREATE TABLE IF NOT EXISTS item_targets (
+  item_id TEXT NOT NULL,
+  device_id TEXT NOT NULL,
+  PRIMARY KEY (item_id, device_id)
+);
 CREATE TABLE IF NOT EXISTS receipts (
   item_id TEXT NOT NULL,
   device_id TEXT NOT NULL,
@@ -70,6 +73,12 @@ CREATE TABLE IF NOT EXISTS settings (
   value TEXT NOT NULL
 );
 `);
+
+// Migration v0.1 : un seul destinataire stocké dans items.target
+for (const it of db.prepare("SELECT id, target FROM items WHERE target IS NOT NULL AND target NOT IN ('all', 'some')").all()) {
+  db.prepare('INSERT OR IGNORE INTO item_targets (item_id, device_id) VALUES (?, ?)').run(it.id, it.target);
+  db.prepare("UPDATE items SET target = 'some' WHERE id = ?").run(it.id);
+}
 
 const getSetting = (k) => db.prepare('SELECT value FROM settings WHERE key = ?').get(k)?.value;
 const setSetting = (k, v) => db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run(k, v);
@@ -95,13 +104,12 @@ const MIME = {
 
 function send(res, status, body, headers = {}) {
   const isObj = body !== undefined && typeof body !== 'string' && !Buffer.isBuffer(body);
-  const data = isObj ? JSON.stringify(body) : body;
   res.writeHead(status, {
     'Content-Type': isObj ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
     'Cache-Control': 'no-store',
     ...headers
   });
-  res.end(data);
+  res.end(isObj ? JSON.stringify(body) : body);
 }
 
 function parseCookies(req) {
@@ -138,36 +146,46 @@ function tokenCookie(req, token) {
 const isUrl = (t) => /^https?:\/\/\S+$/i.test(t.trim());
 const COLORS = ['#2DB29A', '#EA7E2C', '#7C5CD6', '#3B82C4', '#D94F70', '#22394E'];
 const KINDS = ['phone', 'laptop', 'desktop', 'server', 'tablet'];
+const allDeviceIds = () => db.prepare('SELECT id FROM devices').all().map((r) => r.id);
+const deviceBrief = (id) => db.prepare('SELECT id, name, color, kind FROM devices WHERE id = ?').get(id)
+  || { id, name: 'Appareil supprimé', color: '#8C9AA5', kind: 'laptop' };
 
 function publicDevice(d) {
   return { id: d.id, name: d.name, kind: d.kind, color: d.color, online: clients.has(d.id), lastSeen: d.last_seen };
 }
 
-function publicItem(it, me) {
-  const sender = db.prepare('SELECT id, name, color, kind FROM devices WHERE id = ?').get(it.sender_id);
-  const target = it.target && it.target !== 'all' ? db.prepare('SELECT id, name, color, kind FROM devices WHERE id = ?').get(it.target) : null;
-  const receipt = me ? db.prepare('SELECT at FROM receipts WHERE item_id = ? AND device_id = ?').get(it.id, me.id) : null;
-  return {
-    id: it.id, type: it.type, text: it.text, fileName: it.file_name, fileSize: it.file_size, mime: it.mime,
-    fileDeleted: !!it.file_deleted, big: it.type === 'file' && it.file_size > BIG_FILE_BYTES,
-    createdAt: it.created_at, expiresAt: it.expires_at, target: it.target,
-    sender: sender || { id: it.sender_id, name: 'Appareil supprimé', color: '#8C9AA5', kind: 'laptop' },
-    targetDevice: target, sentByMe: me ? it.sender_id === me.id : false,
-    retrievedAt: receipt ? receipt.at : null
-  };
-}
+const targetsOf = (it) => db.prepare('SELECT device_id FROM item_targets WHERE item_id = ?').all(it.id).map((r) => r.device_id);
 
 // Appareils qui doivent recevoir un élément.
 function recipientsOf(it) {
-  if (it.target === 'all') return db.prepare('SELECT id FROM devices WHERE id != ?').all(it.sender_id).map((r) => r.id);
-  return it.target ? [it.target] : [];
+  if (it.target === 'all') return db.prepare('SELECT id FROM devices WHERE id != ? AND created_at <= ?').all(it.sender_id, it.created_at).map((r) => r.id);
+  return targetsOf(it);
+}
+
+function publicItem(it, me) {
+  const recipients = recipientsOf(it);
+  const receipts = db.prepare('SELECT device_id, at FROM receipts WHERE item_id = ? ORDER BY at').all(it.id)
+    .map((r) => ({ ...deviceBrief(r.device_id), at: r.at }));
+  const mine = receipts.find((r) => r.id === me.id);
+  return {
+    id: it.id, type: it.type, text: it.text, fileName: it.file_name, fileSize: it.file_size, mime: it.mime,
+    fileDeleted: !!it.file_deleted, big: it.type === 'file' && it.file_size > BIG_FILE_BYTES,
+    createdAt: it.created_at, expiresAt: it.expires_at,
+    toAll: it.target === 'all',
+    sender: deviceBrief(it.sender_id),
+    targets: it.target === 'all' ? [] : targetsOf(it).map(deviceBrief),
+    receipts,
+    sentByMe: it.sender_id === me.id,
+    forMe: it.sender_id !== me.id && recipients.includes(me.id),
+    retrievedByMe: mine ? mine.at : null
+  };
 }
 
 function removeFile(it) {
   if (it.file_path) fs.rm(path.join(FILES_DIR, it.file_path), { force: true }, () => {});
 }
 
-// Marque un élément comme récupéré par un appareil, et supprime les gros fichiers quand tout le monde l'a pris.
+// Marque un élément comme récupéré, et supprime les gros fichiers quand tous les destinataires l'ont pris.
 function markRetrieved(it, deviceId) {
   db.prepare('INSERT OR IGNORE INTO receipts (item_id, device_id, at) VALUES (?, ?, ?)').run(it.id, deviceId, now());
   if (it.type === 'file' && it.file_size > BIG_FILE_BYTES && !it.file_deleted) {
@@ -178,7 +196,7 @@ function markRetrieved(it, deviceId) {
       db.prepare('UPDATE items SET file_deleted = 1 WHERE id = ?').run(it.id);
     }
   }
-  notify([it.sender_id, deviceId], 'change');
+  notify(allDeviceIds(), 'change');
 }
 
 // ---------- Temps réel (SSE) ----------
@@ -191,31 +209,26 @@ function notify(deviceIds, event = 'change', data = {}) {
     for (const res of set) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   }
 }
-
-function broadcastDevices() {
-  const ids = db.prepare('SELECT id FROM devices').all().map((r) => r.id);
-  notify(ids, 'devices');
-}
+const broadcastDevices = () => notify(allDeviceIds(), 'devices');
 
 setInterval(() => { for (const set of clients.values()) for (const res of set) res.write(': ping\n\n'); }, 25000);
 
 // ---------- Notifications push ----------
-function preview(it) {
-  if (it.type === 'file') return `${it.file_name} · ${humanSize(it.file_size)}`;
-  const t = (it.text || '').replace(/\s+/g, ' ').trim();
-  return t.length > 120 ? t.slice(0, 117) + '…' : t;
-}
-
 function humanSize(n) {
   if (n >= 1e9) return (n / 1e9).toFixed(1).replace('.', ',') + ' Go';
   if (n >= 1e6) return (n / 1e6).toFixed(1).replace('.', ',') + ' Mo';
   if (n >= 1e3) return Math.round(n / 1e3) + ' Ko';
   return n + ' o';
 }
+function preview(it) {
+  if (it.type === 'file') return `${it.file_name} · ${humanSize(it.file_size)}`;
+  const t = (it.text || '').replace(/\s+/g, ' ').trim();
+  return t.length > 120 ? t.slice(0, 117) + '…' : t;
+}
 
 async function pushNew(it) {
-  const sender = db.prepare('SELECT name FROM devices WHERE id = ?').get(it.sender_id);
-  const payload = JSON.stringify({ title: `Relay · de ${sender ? sender.name : '?'}`, body: preview(it), tag: it.id });
+  const sender = deviceBrief(it.sender_id);
+  const payload = JSON.stringify({ title: `Relay · de ${sender.name}`, body: preview(it), tag: it.id });
   for (const devId of recipientsOf(it)) {
     if (clients.has(devId)) continue; // appli ouverte : le temps réel suffit
     for (const row of db.prepare('SELECT * FROM push_subs WHERE device_id = ?').all(devId)) {
@@ -230,28 +243,45 @@ async function pushNew(it) {
 }
 
 function publish(it) {
-  notify([it.sender_id, ...recipientsOf(it)], 'change');
+  notify(allDeviceIds(), 'change', { item: it.id, from: it.sender_id, to: recipientsOf(it) });
   pushNew(it).catch((e) => console.warn('[push]', e.message));
 }
 
-// ---------- Création d'éléments ----------
-function createTextItem(me, target, text, draft = false) {
+// ---------- Destinataires ----------
+// Liste vide ou absente = benne commune (tous). Sinon, liste d'identifiants d'appareils.
+function parseTargets(me, raw) {
+  let list = raw;
+  if (typeof raw === 'string') list = raw === 'all' ? [] : raw.split(',');
+  if (!Array.isArray(list)) list = [];
+  list = [...new Set(list.map((s) => String(s).trim()).filter((s) => s && s !== 'all'))];
+  if (!list.length) return { all: true, ids: [] };
+  const ids = list.filter((id) => id !== me.id && db.prepare('SELECT 1 FROM devices WHERE id = ?').get(id));
+  if (!ids.length) return null;
+  return { all: false, ids };
+}
+
+function insertItem(fields, targets) {
   const t = now();
-  const it = {
-    id: newId(), sender_id: me.id, target, type: isUrl(text) ? 'link' : 'text', text: isUrl(text) ? text.trim() : text,
-    created_at: t, expires_at: t + RETENTION_DAYS * DAY, draft: draft ? 1 : 0
+  const row = {
+    file_name: null, file_size: null, mime: null, file_path: null, text: null,
+    ...fields, target: targets.all ? 'all' : 'some', created_at: t, expires_at: t + RETENTION_DAYS * DAY, draft: 0
   };
-  db.prepare(`INSERT INTO items (id, sender_id, target, type, text, created_at, expires_at, draft)
-              VALUES (@id, @sender_id, @target, @type, @text, @created_at, @expires_at, @draft)`).run(it);
-  return db.prepare('SELECT * FROM items WHERE id = ?').get(it.id);
+  db.prepare(`INSERT INTO items (id, sender_id, target, type, text, file_name, file_size, mime, file_path, created_at, expires_at, draft)
+              VALUES (@id, @sender_id, @target, @type, @text, @file_name, @file_size, @mime, @file_path, @created_at, @expires_at, @draft)`).run(row);
+  for (const d of targets.ids) db.prepare('INSERT OR IGNORE INTO item_targets (item_id, device_id) VALUES (?, ?)').run(row.id, d);
+  return db.prepare('SELECT * FROM items WHERE id = ?').get(row.id);
 }
 
-function validTarget(me, target) {
-  if (target === 'all') return true;
-  return !!(target && target !== me.id && db.prepare('SELECT 1 FROM devices WHERE id = ?').get(target));
+function createTextItem(me, targets, text) {
+  const link = isUrl(text);
+  return insertItem({ id: newId(), sender_id: me.id, type: link ? 'link' : 'text', text: link ? text.trim() : text }, targets);
 }
 
-// Reçoit un formulaire multipart (fichiers + texte) en streaming direct sur le disque.
+function insertFileItems(me, targets, files) {
+  return files.map((f) => insertItem({ id: f.id, sender_id: me.id, type: 'file', file_name: f.name, file_size: f.size, mime: f.mime, file_path: f.rel }, targets));
+}
+
+// Reçoit un formulaire multipart (fichiers + champs) en streaming direct sur le disque.
 function receiveMultipart(req) {
   return new Promise((resolve, reject) => {
     let bb;
@@ -260,8 +290,7 @@ function receiveMultipart(req) {
     bb.on('field', (name, val) => { fields[name] = val; });
     bb.on('file', (name, stream, info) => {
       const id = newId();
-      const rel = id;
-      const dest = path.join(FILES_DIR, rel);
+      const dest = path.join(FILES_DIR, id);
       let size = 0;
       const out = fs.createWriteStream(dest);
       stream.on('data', (c) => { size += c.length; });
@@ -269,7 +298,7 @@ function receiveMultipart(req) {
       writes.push(new Promise((ok, ko) => {
         out.on('finish', () => {
           if (!info.filename) { fs.rm(dest, { force: true }, () => {}); return ok(); }
-          files.push({ id, rel, name: info.filename, mime: info.mimeType || 'application/octet-stream', size });
+          files.push({ id, rel: id, name: info.filename, mime: info.mimeType || 'application/octet-stream', size });
           ok();
         });
         out.on('error', ko);
@@ -282,31 +311,23 @@ function receiveMultipart(req) {
   });
 }
 
-function insertFileItems(me, target, files, draft) {
-  const t = now();
-  return files.map((f) => {
-    db.prepare(`INSERT INTO items (id, sender_id, target, type, file_name, file_size, mime, file_path, created_at, expires_at, draft)
-                VALUES (?, ?, ?, 'file', ?, ?, ?, ?, ?, ?, ?)`)
-      .run(f.id, me.id, target, f.name, f.size, f.mime, f.rel, t, t + RETENTION_DAYS * DAY, draft ? 1 : 0);
-    return db.prepare('SELECT * FROM items WHERE id = ?').get(f.id);
-  });
+function deleteItem(it) {
+  removeFile(it);
+  db.prepare('DELETE FROM receipts WHERE item_id = ?').run(it.id);
+  db.prepare('DELETE FROM item_targets WHERE item_id = ?').run(it.id);
+  db.prepare('DELETE FROM items WHERE id = ?').run(it.id);
 }
 
 // ---------- Nettoyage (rétention) ----------
 function cleanup() {
   const old = db.prepare('SELECT * FROM items WHERE expires_at < ?').all(now());
-  // brouillons abandonnés depuis plus d'un jour
-  const drafts = db.prepare('SELECT * FROM items WHERE draft = 1 AND created_at < ?').all(now() - DAY);
-  const del = db.prepare('DELETE FROM items WHERE id = ?');
-  const delR = db.prepare('DELETE FROM receipts WHERE item_id = ?');
-  for (const it of [...old, ...drafts]) { removeFile(it); delR.run(it.id); del.run(it.id); }
-  // fichiers orphelins
+  for (const it of old) deleteItem(it);
   const known = new Set(db.prepare('SELECT file_path FROM items WHERE file_path IS NOT NULL').all().map((r) => r.file_path));
   for (const f of fs.readdirSync(FILES_DIR)) {
     const p = path.join(FILES_DIR, f);
     if (!known.has(f) && now() - fs.statSync(p).mtimeMs > DAY) fs.rm(p, { force: true }, () => {});
   }
-  if (old.length || drafts.length) console.log(`[nettoyage] ${old.length} expiré(s), ${drafts.length} brouillon(s) supprimé(s)`);
+  if (old.length) { console.log(`[nettoyage] ${old.length} élément(s) expiré(s) supprimé(s)`); notify(allDeviceIds(), 'change'); }
 }
 cleanup();
 setInterval(cleanup, 3600 * 1000);
@@ -319,7 +340,6 @@ function serveStatic(req, res, urlPath) {
   if (!file.startsWith(PUBLIC_DIR + path.sep)) return send(res, 403, 'Interdit');
   fs.stat(file, (err, st) => {
     if (err || !st.isFile()) {
-      // Appli monopage : renvoie index.html pour les chemins sans extension.
       if (!path.extname(rel)) return serveStatic(req, res, '/index.html');
       return send(res, 404, 'Introuvable');
     }
@@ -328,8 +348,7 @@ function serveStatic(req, res, urlPath) {
     res.writeHead(200, {
       'Content-Type': MIME[ext] || 'application/octet-stream',
       'Content-Length': st.size,
-      'Cache-Control': noCache ? 'no-cache' : 'public, max-age=604800',
-      ...(rel === '/sw.js' ? { 'Service-Worker-Allowed': '/' } : {})
+      'Cache-Control': noCache ? 'no-cache' : 'public, max-age=604800'
     });
     fs.createReadStream(file).pipe(res);
   });
@@ -348,7 +367,6 @@ function serveItemFile(req, res, it, me, { take, inline }) {
       'Cache-Control': 'private, no-store',
       'X-Content-Type-Options': 'nosniff'
     };
-    // Plages d'octets (reprise de téléchargement, aperçus vidéo)
     const range = req.headers.range && /^bytes=(\d*)-(\d*)$/.exec(req.headers.range);
     if (range && !take) {
       const start = range[1] ? parseInt(range[1], 10) : 0;
@@ -358,8 +376,8 @@ function serveItemFile(req, res, it, me, { take, inline }) {
       return fs.createReadStream(p, { start, end }).pipe(res);
     }
     res.writeHead(200, { ...headers, 'Content-Length': st.size, 'Accept-Ranges': 'bytes' });
-    const stream = fs.createReadStream(p);
-    stream.pipe(res);
+    if (req.method === 'HEAD') return res.end();
+    fs.createReadStream(p).pipe(res);
     if (take) {
       // Récupération comptée seulement quand le fichier a été entièrement envoyé.
       res.on('finish', () => {
@@ -370,9 +388,12 @@ function serveItemFile(req, res, it, me, { take, inline }) {
   });
 }
 
-function canSee(it, me) {
-  return it.sender_id === me.id || it.target === me.id || it.target === 'all';
-}
+const BOX_SQL = `
+  SELECT i.* FROM items i
+  WHERE i.draft = 0 AND i.sender_id != @me AND i.expires_at > @now AND i.file_deleted = 0
+    AND ((i.target = 'all' AND i.created_at >= @joined) OR EXISTS (SELECT 1 FROM item_targets t WHERE t.item_id = i.id AND t.device_id = @me))
+    AND NOT EXISTS (SELECT 1 FROM receipts r WHERE r.item_id = i.id AND r.device_id = @me)
+  ORDER BY i.created_at DESC`;
 
 // ---------- Routeur ----------
 async function handle(req, res) {
@@ -381,6 +402,10 @@ async function handle(req, res) {
   const m = req.method;
 
   if (!p.startsWith('/api/')) return serveStatic(req, res, p);
+
+  if (p === '/api/config' && m === 'GET') {
+    return send(res, 200, { colors: COLORS, kinds: KINDS, retentionDays: RETENTION_DAYS, bigFileBytes: BIG_FILE_BYTES, vapidPublicKey: vapid.publicKey });
+  }
 
   // Création d'un appareil (première ouverture)
   if (p === '/api/devices' && m === 'POST') {
@@ -395,10 +420,6 @@ async function handle(req, res) {
     db.prepare('INSERT INTO devices (id, name, kind, color, token, created_at, last_seen) VALUES (@id, @name, @kind, @color, @token, @created_at, @last_seen)').run(d);
     broadcastDevices();
     return send(res, 201, { device: publicDevice(d) }, { 'Set-Cookie': tokenCookie(req, d.token) });
-  }
-
-  if (p === '/api/config' && m === 'GET') {
-    return send(res, 200, { colors: COLORS, kinds: KINDS, retentionDays: RETENTION_DAYS, bigFileBytes: BIG_FILE_BYTES, vapidPublicKey: vapid.publicKey });
   }
 
   const me = authDevice(req);
@@ -419,6 +440,7 @@ async function handle(req, res) {
 
   if (p === '/api/me' && m === 'DELETE') {
     db.prepare('DELETE FROM push_subs WHERE device_id = ?').run(me.id);
+    db.prepare('DELETE FROM item_targets WHERE device_id = ?').run(me.id);
     db.prepare('DELETE FROM devices WHERE id = ?').run(me.id);
     broadcastDevices();
     return send(res, 200, { ok: true }, { 'Set-Cookie': 'relay_token=; Path=/; Max-Age=0' });
@@ -429,88 +451,77 @@ async function handle(req, res) {
     return send(res, 200, { devices: list, me: me.id });
   }
 
-  // Boîte : ce qui m'attend
+  // Boîte : ce qui m'attend (benne commune + envois ciblés)
   if (p === '/api/box' && m === 'GET') {
-    const rows = db.prepare(`
-      SELECT i.* FROM items i
-      WHERE i.draft = 0 AND i.sender_id != @me AND (i.target = @me OR i.target = 'all')
-        AND i.expires_at > @now AND i.file_deleted = 0
-        AND NOT EXISTS (SELECT 1 FROM receipts r WHERE r.item_id = i.id AND r.device_id = @me)
-      ORDER BY i.created_at DESC`).all({ me: me.id, now: now() });
+    const rows = db.prepare(BOX_SQL).all({ me: me.id, now: now(), joined: me.created_at });
     return send(res, 200, { items: rows.map((it) => publicItem(it, me)) });
   }
 
-  // Archive : envoyés + reçus déjà récupérés, 30 jours
+  // Archive partagée : tout ce qui a été envoyé par tout le monde, sur la durée de conservation
   if (p === '/api/archive' && m === 'GET') {
-    const rows = db.prepare(`
-      SELECT i.* FROM items i
-      WHERE i.draft = 0 AND i.expires_at > @now AND (
-        i.sender_id = @me OR
-        ((i.target = @me OR i.target = 'all') AND EXISTS (SELECT 1 FROM receipts r WHERE r.item_id = i.id AND r.device_id = @me))
-      )
-      ORDER BY i.created_at DESC LIMIT 500`).all({ me: me.id, now: now() });
+    const rows = db.prepare('SELECT * FROM items WHERE draft = 0 AND expires_at > ? ORDER BY created_at DESC LIMIT 1000').all(now());
     return send(res, 200, { items: rows.map((it) => publicItem(it, me)) });
   }
 
   // Envoi
   if (p === '/api/items' && m === 'POST') {
     const ctype = req.headers['content-type'] || '';
-    let target, text, files = [];
+    let rawTargets, text, files = [];
     if (ctype.startsWith('multipart/form-data')) {
       const r = await receiveMultipart(req);
-      target = r.fields.target; text = r.fields.text; files = r.files;
+      rawTargets = r.fields.targets ?? r.fields.target; text = r.fields.text; files = r.files;
     } else {
       const body = await readJson(req);
-      target = body.target; text = body.text;
+      rawTargets = body.targets ?? body.target; text = body.text;
     }
-    if (!validTarget(me, target)) {
+    const targets = parseTargets(me, rawTargets);
+    if (!targets) {
       files.forEach((f) => fs.rm(path.join(FILES_DIR, f.rel), { force: true }, () => {}));
       return send(res, 400, { error: 'Destinataire invalide' });
     }
     const created = [];
-    if (text && text.trim()) created.push(createTextItem(me, target, text.replace(/\r\n/g, '\n')));
-    created.push(...insertFileItems(me, target, files, false));
+    if (text && text.trim()) created.push(createTextItem(me, targets, text.replace(/\r\n/g, '\n')));
+    created.push(...insertFileItems(me, targets, files));
     if (!created.length) return send(res, 400, { error: 'Rien à envoyer' });
     created.forEach(publish);
     return send(res, 201, { items: created.map((it) => publicItem(it, me)) });
   }
 
-  // Actions sur un élément
+  // Actions sur un élément (l'archive est partagée : tous les appareils y ont accès)
   const im = /^\/api\/items\/([\w-]+)(\/[a-z]+)?$/.exec(p);
   if (im) {
-    const it = db.prepare('SELECT * FROM items WHERE id = ?').get(im[1]);
-    if (!it || !canSee(it, me)) return send(res, 404, { error: 'Introuvable' });
+    const it = db.prepare('SELECT * FROM items WHERE id = ? AND draft = 0').get(im[1]);
+    if (!it) return send(res, 404, { error: 'Introuvable' });
     const action = im[2] || '';
+    const isRecipient = it.sender_id !== me.id && recipientsOf(it).includes(me.id);
 
     if (action === '/file' && (m === 'GET' || m === 'HEAD')) {
-      const take = url.searchParams.get('take') === '1' && it.sender_id !== me.id;
+      const take = url.searchParams.get('take') === '1' && isRecipient;
       return serveItemFile(req, res, it, me, { take, inline: url.searchParams.get('inline') === '1' });
     }
     if (action === '/retrieve' && m === 'POST') {
-      if (it.sender_id !== me.id) markRetrieved(it, me.id);
+      if (isRecipient) markRetrieved(it, me.id);
       return send(res, 200, { ok: true });
     }
     if (action === '/resend' && m === 'POST') {
       const body = await readJson(req);
-      if (!validTarget(me, body.target)) return send(res, 400, { error: 'Destinataire invalide' });
+      const targets = parseTargets(me, body.targets ?? body.target);
+      if (!targets) return send(res, 400, { error: 'Destinataire invalide' });
       let copy;
-      if (it.type !== 'file') copy = createTextItem(me, body.target, it.text);
+      if (it.type !== 'file') copy = createTextItem(me, targets, it.text);
       else {
         if (it.file_deleted) return send(res, 410, { error: 'Fichier supprimé' });
         const nid = newId();
         await fs.promises.copyFile(path.join(FILES_DIR, it.file_path), path.join(FILES_DIR, nid));
-        copy = insertFileItems(me, body.target, [{ id: nid, rel: nid, name: it.file_name, mime: it.mime, size: it.file_size }], false)[0];
+        copy = insertFileItems(me, targets, [{ id: nid, rel: nid, name: it.file_name, mime: it.mime, size: it.file_size }])[0];
       }
       publish(copy);
       return send(res, 201, { item: publicItem(copy, me) });
     }
     if (action === '' && m === 'DELETE') {
       if (it.sender_id !== me.id) return send(res, 403, { error: 'Seul l’expéditeur peut supprimer' });
-      const targets = recipientsOf(it);
-      removeFile(it);
-      db.prepare('DELETE FROM receipts WHERE item_id = ?').run(it.id);
-      db.prepare('DELETE FROM items WHERE id = ?').run(it.id);
-      notify([me.id, ...targets], 'change');
+      deleteItem(it);
+      notify(allDeviceIds(), 'change');
       return send(res, 200, { ok: true });
     }
   }
@@ -520,7 +531,7 @@ async function handle(req, res) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     res.write('retry: 3000\n\n');
     const wasOnline = clients.has(me.id);
-    if (!clients.has(me.id)) clients.set(me.id, new Set());
+    if (!wasOnline) clients.set(me.id, new Set());
     clients.get(me.id).add(res);
     if (!wasOnline) broadcastDevices();
     req.on('close', () => {
@@ -531,6 +542,10 @@ async function handle(req, res) {
   }
 
   // Abonnement aux notifications
+  if (p === '/api/push' && m === 'GET') {
+    const n = db.prepare('SELECT COUNT(*) AS n FROM push_subs WHERE device_id = ?').get(me.id).n;
+    return send(res, 200, { subscriptions: n });
+  }
   if (p === '/api/push' && m === 'POST') {
     const body = await readJson(req);
     if (!body.subscription || !body.subscription.endpoint) return send(res, 400, { error: 'Abonnement invalide' });
@@ -540,7 +555,17 @@ async function handle(req, res) {
   if (p === '/api/push' && m === 'DELETE') {
     const body = await readJson(req);
     if (body.endpoint) db.prepare('DELETE FROM push_subs WHERE endpoint = ? AND device_id = ?').run(body.endpoint, me.id);
+    else db.prepare('DELETE FROM push_subs WHERE device_id = ?').run(me.id);
     return send(res, 200, { ok: true });
+  }
+  if (p === '/api/push/test' && m === 'POST') {
+    const subs = db.prepare('SELECT * FROM push_subs WHERE device_id = ?').all(me.id);
+    let ok = 0;
+    for (const row of subs) {
+      try { await webpush.sendNotification(JSON.parse(row.sub), JSON.stringify({ title: 'Relay', body: 'Les notifications fonctionnent sur cet appareil.', tag: 'test' })); ok++; }
+      catch (e) { if (e.statusCode === 404 || e.statusCode === 410) db.prepare('DELETE FROM push_subs WHERE endpoint = ?').run(row.endpoint); }
+    }
+    return send(res, ok ? 200 : 409, ok ? { ok } : { error: 'Aucun abonnement actif sur cet appareil' });
   }
 
   return send(res, 404, { error: 'Introuvable' });

@@ -1,5 +1,5 @@
 // Relay — service worker : coquille hors ligne, partage Android, notifications.
-const VERSION = 'relay-v1';
+const VERSION = 'relay-v2';
 const SHELL = ['/', '/index.html', '/app.css', '/app.js', '/manifest.webmanifest', '/img/symbole.webp', '/img/texte.webp', '/img/logo.webp', '/icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {

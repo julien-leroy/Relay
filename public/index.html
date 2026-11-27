@@ -22,10 +22,10 @@
       <button type="button" role="tab" id="tab-box" aria-selected="true">Boîte <span class="count" id="box-count"></span></button>
       <button type="button" role="tab" id="tab-archive" aria-selected="false">Archive</button>
     </div>
-    <button type="button" class="icon-btn" id="pin-btn" hidden aria-label="Épingler une mini fenêtre au-dessus des autres" title="Épingler au premier plan">
+    <button type="button" class="icon-btn" id="pin-btn" hidden aria-label="Épingler une mini fenêtre au premier plan" title="Épingler au premier plan">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l-1 6 4 3v2H6v-2l4-3zM12 15v6"/></svg>
     </button>
-    <button type="button" class="me-chip" id="me-btn" aria-label="Réglages de cet appareil">
+    <button type="button" class="me-chip" id="me-btn" aria-label="Profil et réglages de cet appareil">
       <span class="dot" id="me-dot"></span><span id="me-name"></span>
     </button>
   </header>
@@ -33,19 +33,37 @@
   <main>
     <section id="view-box" class="view">
       <form class="composer" id="composer" autocomplete="off">
-        <label class="sr-only" for="compose-text">Texte, commande ou lien à envoyer</label>
-        <textarea id="compose-text" rows="2" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="Colle, tape ou dépose un fichier…"></textarea>
-        <div class="attachments" id="attachments"></div>
-        <div class="progress" id="progress" hidden><span id="progress-bar"></span></div>
-        <div class="composer-foot">
-          <span class="hint" id="compose-hint">Envoyer à</span>
-          <label class="file-pick">
-            <input type="file" id="file-input" multiple>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.5l-8.5 8.5a5 5 0 0 1-7-7L14 5.5a3.3 3.3 0 0 1 4.7 4.7L10.2 18.7a1.7 1.7 0 0 1-2.4-2.4L15.5 8.6"/></svg>
-            <span>Fichier</span>
-          </label>
+        <div class="compose-box" id="compose-box">
+          <label class="sr-only" for="compose-text">Texte, commande ou lien à envoyer</label>
+          <textarea id="compose-text" rows="2" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="Colle, tape ou dépose un fichier…"></textarea>
+          <div class="attachments" id="attachments"></div>
+          <div class="compose-tools">
+            <label class="tool">
+              <input type="file" id="file-input" multiple>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.5l-8.5 8.5a5 5 0 0 1-7-7L14 5.5a3.3 3.3 0 0 1 4.7 4.7L10.2 18.7a1.7 1.7 0 0 1-2.4-2.4L15.5 8.6"/></svg>
+              <span>Joindre</span>
+            </label>
+            <button type="button" class="tool" id="paste-btn" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="3" width="8" height="4" rx="1"/><path d="M16 5h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2"/></svg>
+              <span>Coller</span>
+            </button>
+            <span class="spacer"></span>
+            <button type="button" class="tool" id="clear-btn" hidden>Effacer</button>
+          </div>
         </div>
-        <div class="targets" id="targets"></div>
+        <div class="progress" id="progress" hidden><span id="progress-bar"></span></div>
+        <button type="submit" class="send-btn" id="send-btn">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l16-8-6 16-2-6z"/><path d="M12 14l8-10"/></svg>
+          <span id="send-label">Envoyer à tous</span>
+          <kbd class="send-kbd" id="send-kbd" aria-hidden="true">⌘↵</kbd>
+        </button>
+        <div class="recipients">
+          <div class="recipients-head">
+            <span>Destinataires</span>
+            <span class="muted" id="recipients-hint">Aucun sélectionné : tout le monde reçoit</span>
+          </div>
+          <div class="device-chips" id="targets"></div>
+        </div>
       </form>
 
       <div class="notif-banner" id="notif-banner" hidden>
@@ -55,19 +73,26 @@
       </div>
 
       <div class="section-head">
-        <h2 id="box-title">Pour cet appareil</h2>
+        <h2 id="box-title">Pour toi</h2>
         <span class="muted" id="box-sub"></span>
       </div>
       <ul class="cards" id="box-list"></ul>
     </section>
 
     <section id="view-archive" class="view" hidden>
-      <p class="muted small archive-note" id="archive-note"></p>
-      <div class="segmented wide" role="tablist" aria-label="Filtre">
-        <button type="button" data-filter="all" aria-selected="true">Tout</button>
-        <button type="button" data-filter="in" aria-selected="false">Reçus</button>
-        <button type="button" data-filter="sent" aria-selected="false">Envoyés</button>
+      <div class="archive-tools">
+        <label class="search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg>
+          <span class="sr-only">Rechercher dans l'archive</span>
+          <input type="search" id="archive-search" placeholder="Rechercher">
+        </label>
+        <div class="segmented" role="tablist" aria-label="Filtre">
+          <button type="button" data-filter="all" aria-selected="true">Tout</button>
+          <button type="button" data-filter="in" aria-selected="false">Pour moi</button>
+          <button type="button" data-filter="sent" aria-selected="false">Par moi</button>
+        </div>
       </div>
+      <p class="muted small archive-note" id="archive-note"></p>
       <div id="archive-list"></div>
     </section>
   </main>
@@ -93,31 +118,50 @@
   </form>
 </div>
 
-<dialog id="settings" class="sheet">
-  <form method="dialog" class="sheet-body" id="settings-form">
-    <h2>Cet appareil</h2>
-    <label class="field"><span>Nom</span><input id="set-name" maxlength="40" required></label>
-    <fieldset class="field"><legend>Type</legend><div class="kind-row" id="set-kinds"></div></fieldset>
-    <fieldset class="field"><legend>Couleur</legend><div class="color-row" id="set-colors"></div></fieldset>
-    <div class="field">
-      <span>Notifications</span>
-      <button type="button" class="secondary" id="set-notif">Activer les notifications</button>
-      <span class="muted small" id="set-notif-state"></span>
-    </div>
-    <div class="sheet-actions">
-      <button type="button" class="danger" id="set-forget">Oublier cet appareil</button>
-      <span class="spacer"></span>
-      <button value="cancel" class="secondary">Fermer</button>
-      <button type="submit" value="save" class="primary" id="set-save">Enregistrer</button>
-    </div>
-  </form>
+<dialog id="settings" class="sheet sheet-tall">
+  <div class="sheet-head">
+    <h2>Profil</h2>
+    <button type="button" class="icon-btn" id="settings-close" aria-label="Fermer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </div>
+  <div class="sheet-scroll">
+    <form class="sheet-section" id="settings-form">
+      <h3>Cet appareil</h3>
+      <label class="field"><span>Nom</span><input id="set-name" maxlength="40" required></label>
+      <fieldset class="field"><legend>Type</legend><div class="kind-row" id="set-kinds"></div></fieldset>
+      <fieldset class="field"><legend>Couleur</legend><div class="color-row" id="set-colors"></div></fieldset>
+      <div class="row-end"><button type="submit" class="primary" id="set-save">Enregistrer</button></div>
+    </form>
+
+    <section class="sheet-section">
+      <h3>Accessibilité</h3>
+      <p class="muted small">Tout ce que Relay peut faire sur cet appareil. Active ce qui t'est utile, coupe le reste.</p>
+      <ul class="access-list" id="access-list"></ul>
+    </section>
+
+    <section class="sheet-section">
+      <h3>Zone sensible</h3>
+      <div class="danger-row">
+        <div>
+          <div class="access-title">Oublier cet appareil</div>
+          <div class="muted small">Il disparaît de la liste des destinataires. Ce qu'il a envoyé reste dans l'archive.</div>
+        </div>
+        <button type="button" class="danger" id="set-forget">Oublier</button>
+      </div>
+    </section>
+  </div>
 </dialog>
 
 <dialog id="resend" class="sheet">
-  <form method="dialog" class="sheet-body">
-    <h2>Renvoyer à</h2>
-    <div class="targets" id="resend-targets"></div>
-    <div class="sheet-actions"><span class="spacer"></span><button value="cancel" class="secondary">Annuler</button></div>
+  <form method="dialog" class="sheet-body" id="resend-form">
+    <h2>Renvoyer</h2>
+    <p class="muted small" id="resend-what"></p>
+    <div class="device-chips" id="resend-targets"></div>
+    <div class="sheet-actions">
+      <span class="muted small" id="resend-hint">Aucun sélectionné : tout le monde</span>
+      <span class="spacer"></span>
+      <button value="cancel" class="secondary" formnovalidate>Annuler</button>
+      <button type="button" class="primary" id="resend-go">Envoyer</button>
+    </div>
   </form>
 </dialog>
 

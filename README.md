@@ -8,12 +8,14 @@
 
 ## Fonctionnalités
 
-- **Envoi ciblé** : à un appareil précis ou à tous.
-- **Boîte** : un clic copie la commande, ouvre le lien, copie l'image ou télécharge le fichier.
-- **Archive de 30 jours**, puis suppression automatique. Les fichiers de plus de 1 Go sont supprimés dès leur récupération.
-- **Temps réel et notifications** sur chaque appareil.
+- **Un grand bouton Envoyer** : par défaut, tout part dans la benne commune que tous les appareils reçoivent. Sélectionne une ou plusieurs machines en dessous pour cibler l'envoi.
+- **Boîte** par appareil, avec des actions en un clic : copier, télécharger, ouvrir, marquer comme récupéré.
+- **Archive partagée** : tout ce qui a été envoyé, par qui, à qui, et qui l'a récupéré. Chaque élément reste récupérable tant qu'il n'est pas supprimé, avec recherche et filtres.
+- **Conservation de 30 jours**, puis suppression automatique. Les fichiers de plus de 1 Go sont supprimés dès que leurs destinataires les ont récupérés.
+- **Temps réel, notifications, pastille et son** à la réception.
 - **Glisser-déposer et ⌘V / Ctrl+V** n'importe où dans la fenêtre.
 - **Appli installable** (Mac, Windows, Linux, Android), avec partage depuis Android, mini fenêtre de dépôt et fenêtre épinglée au premier plan.
+- **Profil › Accessibilité** : la liste de tout ce que Relay peut faire sur l'appareil en cours, avec son état, pour l'activer ou le couper.
 
 ## Démarrage
 
@@ -42,9 +44,10 @@ Sans nom de domaine, utilise `tls internal` et installe le certificat racine de 
 
 1. Ouvre l'adresse de Relay dans Chrome ou Edge sur chaque appareil, puis donne-lui un nom.
 2. Installe l'appli depuis le navigateur et active les notifications.
-3. Colle ou dépose quelque chose, puis clique sur l'appareil destinataire.
+3. Colle ou dépose quelque chose, choisis éventuellement des destinataires, puis **Envoyer**.
+4. Dans **Profil › Accessibilité**, vérifie ce qui est actif sur l'appareil.
 
-**Raccourcis** : `1`–`9` envoie à l'appareil correspondant · `⌘/Ctrl+Entrée` renvoie au dernier destinataire · `Entrée` récupère le premier élément · `Échap` vide la zone d'envoi.
+**Raccourcis** : `⌘/Ctrl+Entrée` envoie · `1`–`9` sélectionne un appareil · `Entrée` récupère le premier élément de la boîte · `Échap` vide la zone d'envoi.
 
 ## Configuration
 
