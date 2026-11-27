@@ -1,4 +1,5 @@
 // Relay — interface web (sans framework, sans build).
+import { Zip, ZipPassThrough, Unzip, UnzipInflate, UnzipPassThrough } from '/vendor/fflate.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -19,7 +20,11 @@ const ICONS = {
   open: svg('<path d="M14 4h6v6M20 4l-9 9M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/>'),
   check: svg('<path d="M5 12l5 5 9-10"/>'),
   resend: svg('<path d="M4 12l16-8-6 16-2-6z"/><path d="M12 14l8-10"/>'),
-  all: svg('<circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4a12 12 0 0 1 0 16M12 4a12 12 0 0 0 0 16"/>')
+  all: svg('<circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4a12 12 0 0 1 0 16M12 4a12 12 0 0 0 0 16"/>'),
+  folder: svg('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
+  extract: svg('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 10v6M9.5 13.5L12 16l2.5-2.5"/>'),
+  pin: svg('<path d="M9 4h6l-1 6 4 3v2H6v-2l4-3zM12 15v6"/>'),
+  note: svg('<path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/>')
 };
 const KIND_LABEL = { phone: 'Téléphone', laptop: 'Portable', desktop: 'Fixe', server: 'Serveur', tablet: 'Tablette' };
 
@@ -31,7 +36,8 @@ const savePrefs = () => localStorage.setItem('relay.prefs', JSON.stringify(prefs
 const state = {
   config: null, me: null, devices: [], box: [], archive: [],
   view: 'box', filter: 'all', search: '',
-  pending: { files: [] },
+  pending: { files: [], folders: [] },
+  notes: [], notesLoaded: false,
   selected: new Set(JSON.parse(localStorage.getItem('relay.selected') || '[]')),
   busy: new Set(), seenBox: null,
   pip: null, pipSent: null, installPrompt: null, connected: false
@@ -70,10 +76,10 @@ function ago(t) {
   return new Date(t).toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
 }
 const looksLikeCode = (t) => /\n/.test(t.trim()) || /^\s*(\$ |sudo |cd |ls|git |docker |npm |npx |pnpm |yarn |apt|systemctl |journalctl |curl |wget |ssh |scp |cat |echo |chmod |chown |mkdir |rm |cp |mv |export |python3? |node |brew |kubectl )/.test(t) || /[|&;]{1,2}\s|\s>{1,2}\s|`/.test(t);
-const isImage = (it) => it.type === 'file' && /^image\/(png|jpe?g|gif|webp|avif|bmp)$/i.test(it.mime || '');
+const isImage = (it) => it.type === 'file' && !it.folder && /^image\/(png|jpe?g|gif|webp|avif|bmp)$/i.test(it.mime || '');
 const TEXT_EXT = /\.(txt|md|sh|bash|zsh|py|js|ts|json|ya?ml|toml|ini|conf|cfg|env|log|csv|xml|html|css|sql|rb|go|rs|php|java|c|h|cpp|service|caddyfile)$/i;
 const isTextFile = (it) => it.type === 'file' && it.fileSize < 2e6 && (/^text\/|json|xml|javascript|x-sh|yaml|toml/.test(it.mime || '') || TEXT_EXT.test(it.fileName || ''));
-const kindOf = (it) => it.type === 'link' ? 'Lien' : it.type === 'file' ? (isImage(it) ? 'Image' : 'Fichier') : looksLikeCode(it.text || '') ? 'Commande' : 'Texte';
+const kindOf = (it) => it.type === 'link' ? 'Lien' : it.type === 'file' ? (it.folder ? 'Dossier' : isImage(it) ? 'Image' : 'Fichier') : looksLikeCode(it.text || '') ? 'Commande' : 'Texte';
 const fileUrl = (it, extra = '') => `/api/items/${it.id}/file${extra}`;
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
@@ -109,6 +115,11 @@ function actionsFor(it) {
     a.push({ id: 'open', icon: ICONS.open, label: 'Ouvrir', primary: true });
     a.push({ id: 'copy', icon: ICONS.copy, label: 'Copier le lien' });
   }
+  if (it.type === 'file' && !it.fileDeleted && it.folder) {
+    if ('showDirectoryPicker' in window) a.push({ id: 'extract', icon: ICONS.extract, label: 'Enregistrer le dossier (décompressé)', primary: true });
+    a.push({ id: 'download', icon: ICONS.download, label: 'Télécharger le .zip', primary: !('showDirectoryPicker' in window) });
+    return a;
+  }
   if (it.type === 'file' && !it.fileDeleted) {
     if (isImage(it)) a.push({ id: 'copy', icon: ICONS.copy, label: "Copier l'image", primary: true });
     else if (isTextFile(it)) a.push({ id: 'copy', icon: ICONS.copy, label: 'Copier le contenu' });
@@ -133,6 +144,11 @@ async function runAction(it, action, btn) {
       flash(true, 'Téléchargement lancé');
       return true; // le serveur compte la récupération à la fin du transfert
     }
+    if (action === 'extract') {
+      await extractFolder(it, needsReceipt);
+      flash(true, 'Dossier enregistré');
+      return true;
+    }
     if (action === 'open') window.open(it.text, '_blank', 'noopener');
     if (action === 'copy') {
       if (it.type === 'text' || it.type === 'link') { if (!(await copyText(it.text))) throw new Error(); }
@@ -143,13 +159,18 @@ async function runAction(it, action, btn) {
     flash(true, action === 'open' ? 'Ouvert' : 'Copié');
     if (needsReceipt) await api(`/api/items/${it.id}/retrieve`, { method: 'POST' });
     return true;
-  } catch {
+  } catch (err) {
+    if (err?.name === 'AbortError') return false; // sélecteur de dossier fermé
     flash(false, 'Impossible');
-    toast(action === 'copy' ? 'Copie impossible : Relay doit être ouvert en HTTPS.' : 'Action impossible sur cet appareil.');
+    toast(action === 'extract' ? `Décompression impossible : ${err?.message || 'erreur'}` : action === 'copy' ? 'Copie impossible : Relay doit être ouvert en HTTPS.' : 'Action impossible sur cet appareil.');
     return false;
   }
 }
 
+function pinButton(it) {
+  const label = it.pinned ? 'Désépingler' : 'Épingler (conservé sans limite)';
+  return `<button type="button" class="act ${it.pinned ? 'pinned' : ''}" data-act="pin" data-id="${it.id}" aria-pressed="${it.pinned}" aria-label="${label}" data-tip="${label}">${ICONS.pin}</button>`;
+}
 function actionButtons(it, { done = false } = {}) {
   const btns = actionsFor(it).map((a) => `
     <button type="button" class="act ${a.primary ? 'primary-act' : ''}" data-act="${a.id}" data-id="${it.id}" aria-label="${esc(a.label)}" data-tip="${esc(a.label)}">${a.icon}</button>`);
@@ -159,7 +180,7 @@ function actionButtons(it, { done = false } = {}) {
 
 // ---------- Toast ----------
 let toastTimer;
-function toast(msg, action) {
+function toast(msg, action, ms) {
   const el = $('#toast');
   el.innerHTML = `<span>${esc(msg)}</span>`;
   if (action) {
@@ -169,7 +190,7 @@ function toast(msg, action) {
   }
   el.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.hidden = true; }, action ? 5000 : 2600);
+  toastTimer = setTimeout(() => { el.hidden = true; }, ms || (action ? 5000 : 2600));
 }
 
 // ---------- Son et pastille ----------
@@ -223,8 +244,11 @@ function setView(v) {
   state.view = v;
   $('#view-box').hidden = v !== 'box';
   $('#view-archive').hidden = v !== 'archive';
+  $('#view-notes').hidden = v !== 'notes';
   $('#tab-box').setAttribute('aria-selected', v === 'box');
   $('#tab-archive').setAttribute('aria-selected', v === 'archive');
+  $('#tab-notes').setAttribute('aria-selected', v === 'notes');
+  if (v === 'notes' && !state.notesLoaded) loadNotes();
 }
 
 // ---------- Rendu : destinataires ----------
@@ -248,14 +272,29 @@ function renderTargets() {
   $('#recipients-hint').textContent = names.length ? `${names.length} sélectionné${names.length > 1 ? 's' : ''} · touche un appareil pour le retirer` : 'Aucun sélectionné : tout le monde reçoit';
   $('#send-kbd').textContent = isMac ? '⌘↵' : 'Ctrl ↵';
 }
+let syncTimer;
 function toggleTarget(id) {
   if (state.selected.has(id)) state.selected.delete(id); else state.selected.add(id);
   saveSelected(); renderTargets(); renderPip();
+  // Le clic droit et le partage Android utilisent la même sélection : on la garde aussi côté serveur.
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => api('/api/me', { method: 'PATCH', json: { defaultTargets: [...state.selected] } }).catch(() => {}), 400);
 }
 
 // ---------- Rendu : boîte ----------
+function linkPreview(it) {
+  const p = it.preview;
+  if (!p) return `<a class="link" href="${esc(it.text)}" target="_blank" rel="noopener">${esc(it.text)}</a>`;
+  return `<a class="preview" href="${esc(it.text)}" target="_blank" rel="noopener">
+    ${p.image ? `<img src="${esc(p.image)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}
+    <span class="preview-text"><span class="preview-title">${esc(p.title || it.text)}</span>
+      ${p.desc ? `<span class="preview-desc">${esc(p.desc)}</span>` : ''}
+      <span class="preview-site">${esc(p.site || '')}</span></span>
+  </a>`;
+}
 function itemBody(it) {
-  if (it.type === 'link') return `<a class="link" href="${esc(it.text)}" target="_blank" rel="noopener">${esc(it.text)}</a>`;
+  if (it.type === 'link') return linkPreview(it);
+  if (it.folder) return `<span class="file-row">${ICONS.folder}<span class="fname">${esc(it.fileName.replace(/\.zip$/i, ''))}</span><span class="fsize">${humanSize(it.fileSize)}</span></span>`;
   if (it.type === 'text') return looksLikeCode(it.text) ? `<pre class="code">${esc(it.text)}</pre>` : `<p class="prose">${esc(it.text)}</p>`;
   const img = isImage(it) && !it.fileDeleted ? `<img class="thumb" src="${fileUrl(it, '?inline=1')}" alt="" loading="lazy">` : '';
   return `${img}<span class="file-row">${ICONS.file}<span class="fname">${esc(it.fileName)}</span><span class="fsize">${humanSize(it.fileSize)}</span></span>`;
@@ -280,13 +319,14 @@ function renderBox() {
       <span class="meta">
         <span class="dot" style="background:${esc(it.sender.color)}"></span>
         <span class="who">${esc(it.sender.name)}</span><span>${routeLabel(it)} · ${ago(it.createdAt)}</span>
-        <span class="type-tag">${kindOf(it)}</span>
+        <span class="type-tag">${it.pinned ? '<span class="pin-tag">Épinglé</span>' : ''}${kindOf(it)}</span>
       </span>
       ${itemBody(it)}
       ${it.big ? `<span class="warn">Plus de ${humanSize(state.config.bigFileBytes)} · supprimé du serveur dès que tous les destinataires l'ont récupéré</span>` : ''}
       <span class="card-foot">
         ${extra > 0 ? `<button type="button" class="more" data-expand>+ ${extra} lignes</button>` : ''}
         <span class="spacer"></span>
+        ${pinButton(it)}
         ${actionButtons(it, { done: true })}
       </span>
     </li>`;
@@ -301,6 +341,10 @@ async function onItemAction(btn) {
   try {
     if (act === 'done') { await api(`/api/items/${id}/retrieve`, { method: 'POST' }); }
     else if (act === 'resend') { openResend(it); return; }
+    else if (act === 'pin') {
+      const r = await api(`/api/items/${id}/pin`, { json: { pinned: !it.pinned } });
+      toast(r.pinned ? 'Épinglé : conservé sans limite de durée' : 'Désépinglé'); return;
+    }
     else if (act === 'delete') {
       await api(`/api/items/${id}`, { method: 'DELETE' });
       toast('Supprimé de l’archive'); return;
@@ -319,8 +363,9 @@ function renderArchive() {
   const items = state.archive.filter((it) => {
     if (state.filter === 'sent' && !it.sentByMe) return false;
     if (state.filter === 'in' && !it.forMe) return false;
+    if (state.filter === 'pinned' && !it.pinned) return false;
     if (!q) return true;
-    return [it.text, it.fileName, it.sender.name, ...it.targets.map((t) => t.name)].some((s) => s && s.toLowerCase().includes(q));
+    return [it.text, it.fileName, it.preview?.title, it.sender.name, ...it.targets.map((t) => t.name)].some((s) => s && s.toLowerCase().includes(q));
   });
   const el = $('#archive-list');
   if (!items.length) { el.innerHTML = `<div class="empty">${q ? 'Aucun résultat.' : 'Rien ici pour l\'instant.'}</div>`; return; }
@@ -341,10 +386,10 @@ function receiptLine(it) {
 function archiveRow(it) {
   const to = it.toAll ? 'Tous' : it.targets.map((t) => esc(t.id === state.me.id ? 'toi' : t.name)).join(', ');
   const days = Math.ceil((it.expiresAt - Date.now()) / 864e5);
-  const text = it.type === 'file' ? `${it.fileName} · ${humanSize(it.fileSize)}` : it.text;
+  const text = it.type === 'file' ? `${it.folder ? it.fileName.replace(/\.zip$/i, '') + ' (dossier)' : it.fileName} · ${humanSize(it.fileSize)}` : it.text;
   const mono = it.type === 'text' && looksLikeCode(it.text);
   const gone = it.type === 'file' && it.fileDeleted;
-  let actions = actionButtons(it);
+  let actions = pinButton(it) + actionButtons(it);
   if (!gone) actions += `<button type="button" class="act" data-act="resend" data-id="${it.id}" aria-label="Renvoyer" data-tip="Renvoyer">${ICONS.resend}</button>`;
   if (it.sentByMe) actions += `<button type="button" class="act" data-act="delete" data-id="${it.id}" aria-label="Supprimer" data-tip="Supprimer">${ICONS.trash}</button>`;
   return `
@@ -359,7 +404,7 @@ function archiveRow(it) {
         <span class="row-text ${mono ? 'mono' : ''} ${gone ? 'gone' : ''}" title="${esc(text)}">${esc(text)}</span>
         <span class="row-actions">${actions}</span>
       </span>
-      <span class="row-sub"><span>${receiptLine(it)}</span><span class="${days <= 3 ? 'soon' : ''}">${days <= 3 ? `Supprimé dans ${days} j` : `Encore ${days} j`}</span></span>
+      <span class="row-sub"><span>${receiptLine(it)}</span>${it.pinned ? '<span class="pin-tag">Épinglé</span>' : `<span class="${days <= 3 ? 'soon' : ''}">${days <= 3 ? `Supprimé dans ${Math.max(days, 0)} j` : `Encore ${days} j`}</span>`}</span>
     </li>`;
 }
 
@@ -381,9 +426,12 @@ function renderResendTargets() {
 
 // ---------- Envoi ----------
 const pendingText = () => $('#compose-text').value;
-const hasPending = () => pendingText().trim() !== '' || state.pending.files.length > 0;
+const hasPending = () => pendingText().trim() !== '' || state.pending.files.length > 0 || state.pending.folders.length > 0;
 function renderPending() {
-  $('#attachments').innerHTML = state.pending.files.map((f, i) => `
+  const folderChips = state.pending.folders.map((d, i) => `
+    <span class="chip">${ICONS.folder}<span class="name">${esc(d.name)}</span><span class="size">${d.entries.length} fichier${d.entries.length > 1 ? 's' : ''} · ${humanSize(d.entries.reduce((n, e) => n + e.file.size, 0))}</span>
+      <button type="button" data-unfolder="${i}" aria-label="Retirer ${esc(d.name)}">${ICONS.x}</button></span>`).join('');
+  $('#attachments').innerHTML = folderChips + state.pending.files.map((f, i) => `
     <span class="chip"><span class="name">${esc(f.name)}</span><span class="size">${humanSize(f.size)}</span>
       <button type="button" data-unattach="${i}" aria-label="Retirer ${esc(f.name)}">${ICONS.x}</button></span>`).join('');
   const ready = hasPending();
@@ -398,7 +446,12 @@ function attach(files) {
   for (const f of files) if (f && f.size !== undefined) state.pending.files.push(f);
   renderPending();
 }
-function clearPending() { $('#compose-text').value = ''; state.pending.files = []; renderPending(); }
+// Un dossier = { name, entries: [{ path: 'dossier/sous/fichier.txt', file }] }
+function attachFolder(folder) {
+  if (folder.entries.length) state.pending.folders.push(folder);
+  renderPending();
+}
+function clearPending() { $('#compose-text').value = ''; state.pending.files = []; state.pending.folders = []; renderPending(); }
 function nudge() {
   const c = $('#compose-box'); c.classList.remove('shake'); void c.offsetWidth; c.classList.add('shake');
   $('#compose-text').focus();
@@ -407,49 +460,141 @@ function selectedNames() {
   return otherDevices().filter((d) => state.selected.has(d.id)).map((d) => d.name);
 }
 
-function sendPending() {
-  if (!hasPending()) { nudge(); return Promise.resolve(false); }
+// Compresse un dossier en .zip (sans recompression : rapide, et l'essentiel transite déjà compressé).
+async function zipFolder(folder) {
+  const chunks = [];
+  await new Promise((resolve, reject) => {
+    const zip = new Zip((err, data, final) => { if (err) return reject(err); chunks.push(data); if (final) resolve(); });
+    (async () => {
+      for (const { path, file } of folder.entries) {
+        const entry = new ZipPassThrough(path);
+        entry.mtime = file.lastModified || Date.now();
+        zip.add(entry);
+        const reader = file.stream().getReader();
+        let next = await reader.read();
+        if (next.done) entry.push(new Uint8Array(0), true);
+        while (!next.done) {
+          const cur = next.value; next = await reader.read();
+          entry.push(cur, next.done);
+        }
+      }
+      zip.end();
+    })().catch(reject);
+  });
+  return new File(chunks, `${folder.name}.zip`, { type: 'application/zip' });
+}
+
+function upload(form, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded, e.total); };
+    xhr.onload = () => {
+      let data = {}; try { data = JSON.parse(xhr.responseText); } catch {}
+      if (xhr.status >= 200 && xhr.status < 300) resolve(data.items || []);
+      else reject(new Error(data.error || 'Envoi impossible'));
+    };
+    xhr.onerror = () => reject(new Error('Connexion au serveur perdue'));
+    xhr.open('POST', '/api/items');
+    xhr.send(form);
+  });
+}
+
+async function sendPending() {
+  if (!hasPending()) { nudge(); return false; }
   const targets = [...state.selected];
   const names = selectedNames();
   const text = pendingText();
   const files = state.pending.files.slice();
-  const form = new FormData();
-  form.append('targets', targets.join(','));
-  if (text.trim()) form.append('text', text);
-  files.forEach((f) => form.append('file', f, f.name));
+  const folders = state.pending.folders.slice();
   const btn = $('#send-btn'); btn.disabled = true;
-
-  return new Promise((resolve) => {
-    const xhr = new XMLHttpRequest();
-    const bar = $('#progress-bar');
-    const showProgress = files.reduce((n, f) => n + f.size, 0) > 2e6;
-    if (showProgress) { $('#progress').hidden = false; bar.style.width = '0'; }
-    xhr.upload.onprogress = (e) => { if (e.lengthComputable && showProgress) bar.style.width = (e.loaded / e.total * 100) + '%'; };
-    const end = () => { btn.disabled = false; $('#progress').hidden = true; };
-    xhr.onload = () => {
-      end();
-      if (xhr.status >= 200 && xhr.status < 300) {
-        const created = JSON.parse(xhr.responseText).items;
-        clearPending();
-        toast(names.length ? `Envoyé à ${names.join(', ')}` : 'Envoyé à tous', {
-          label: 'Annuler',
-          run: async () => {
-            await Promise.all(created.map((it) => api(`/api/items/${it.id}`, { method: 'DELETE' }).catch(() => {})));
-            $('#compose-text').value = text; state.pending.files = files; renderPending();
-            toast('Envoi annulé');
-          }
-        });
-        resolve(names.length ? names.join(', ') : 'tous');
-      } else {
-        let msg = 'Envoi impossible';
-        try { msg = JSON.parse(xhr.responseText).error || msg; } catch {}
-        toast(msg); resolve(false);
+  const bar = $('#progress-bar');
+  const total = files.reduce((n, f) => n + f.size, 0) + folders.reduce((n, d) => n + d.entries.reduce((m, e) => m + e.file.size, 0), 0);
+  const showProgress = total > 2e6 || folders.length > 0;
+  if (showProgress) { $('#progress').hidden = false; bar.style.width = '0'; }
+  const created = [];
+  try {
+    if (text.trim() || files.length) {
+      const form = new FormData();
+      form.append('targets', targets.join(','));
+      if (text.trim()) form.append('text', text);
+      files.forEach((f) => form.append('file', f, f.name));
+      created.push(...await upload(form, (l, t) => { bar.style.width = (l / t * 100) + '%'; }));
+    }
+    if (folders.length) {
+      $('#send-label').textContent = 'Compression du dossier…';
+      const zips = [];
+      for (const d of folders) zips.push(await zipFolder(d));
+      $('#send-label').textContent = 'Envoi…';
+      const form = new FormData();
+      form.append('targets', targets.join(','));
+      form.append('folder', '1');
+      zips.forEach((z) => form.append('file', z, z.name));
+      created.push(...await upload(form, (l, t) => { bar.style.width = (l / t * 100) + '%'; }));
+    }
+    clearPending();
+    toast(names.length ? `Envoyé à ${names.join(', ')}` : 'Envoyé à tous', {
+      label: 'Annuler',
+      run: async () => {
+        await Promise.all(created.map((it) => api(`/api/items/${it.id}`, { method: 'DELETE' }).catch(() => {})));
+        $('#compose-text').value = text; state.pending.files = files; state.pending.folders = folders; renderPending();
+        toast('Envoi annulé');
       }
-    };
-    xhr.onerror = () => { end(); toast('Connexion au serveur perdue'); resolve(false); };
-    xhr.open('POST', '/api/items');
-    xhr.send(form);
+    });
+    return names.length ? names.join(', ') : 'tous';
+  } catch (err) {
+    toast(err.message || 'Envoi impossible');
+    return false;
+  } finally {
+    btn.disabled = false; $('#progress').hidden = true; renderTargets();
+  }
+}
+
+// Décompresse un dossier reçu directement dans un dossier choisi sur cet appareil.
+async function extractFolder(it, take) {
+  const root = await window.showDirectoryPicker({ id: 'relay-folders', mode: 'readwrite', startIn: 'downloads' });
+  toast(`Décompression de ${it.fileName.replace(/\.zip$/i, '')}…`);
+  const res = await fetch(fileUrl(it, take ? '?take=1' : ''));
+  if (!res.ok) throw new Error('fichier indisponible');
+  const dirCache = new Map();
+  const getDir = async (parts) => {
+    let dir = root; let key = '';
+    for (const p of parts) {
+      key += '/' + p;
+      if (!dirCache.has(key)) dirCache.set(key, await dir.getDirectoryHandle(p, { create: true }));
+      dir = dirCache.get(key);
+    }
+    return dir;
+  };
+  const writes = [];
+  let chain = Promise.resolve();
+  const unzip = new Unzip((file) => {
+    const parts = file.name.split('/').filter((p) => p && p !== '.' && p !== '..');
+    if (file.name.endsWith('/') || !parts.length) { chain = chain.then(() => getDir(parts)); return; }
+    const name = parts.pop();
+    const pieces = [];
+    const done = new Promise((ok, ko) => {
+      file.ondata = (err, data, final) => { if (err) return ko(err); pieces.push(data); if (final) ok(); };
+    });
+    file.start();
+    writes.push(chain = chain.then(async () => {
+      await done;
+      const dir = await getDir(parts);
+      const fh = await dir.getFileHandle(name, { create: true });
+      const w = await fh.createWritable();
+      for (const p of pieces) await w.write(p);
+      await w.close();
+    }));
   });
+  unzip.register(UnzipInflate);
+  unzip.register(UnzipPassThrough);
+  const reader = res.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) { unzip.push(new Uint8Array(0), true); break; }
+    unzip.push(value);
+  }
+  await Promise.all(writes);
+  toast(`Dossier « ${it.fileName.replace(/\.zip$/i, '')} » enregistré`);
 }
 
 // ---------- Glisser-déposer et coller ----------
@@ -464,9 +609,43 @@ function setupDrop() {
     if (!hasFiles(e)) return;
     e.preventDefault(); depth = 0; overlay.hidden = true;
     if (!prefs.dragDrop && !e.target.closest?.('#compose-box')) return;
-    attach(e.dataTransfer.files);
+    handleDrop(e.dataTransfer);
     setView('box');
   });
+}
+// Gère les dossiers déposés (parcours récursif) aussi bien que les fichiers.
+async function handleDrop(dt) {
+  const entries = [...(dt.items || [])].map((i) => i.webkitGetAsEntry?.()).filter(Boolean);
+  if (!entries.some((en) => en.isDirectory)) { attach(dt.files); return; }
+  const loose = [];
+  for (const en of entries) {
+    if (en.isFile) loose.push(await new Promise((ok, ko) => en.file(ok, ko)));
+    else attachFolder({ name: en.name, entries: await walk(en, en.name) });
+  }
+  if (loose.length) attach(loose);
+}
+async function walk(dirEntry, prefix) {
+  const out = [];
+  const reader = dirEntry.createReader();
+  for (;;) {
+    const batch = await new Promise((ok, ko) => reader.readEntries(ok, ko));
+    if (!batch.length) break;
+    for (const en of batch) {
+      if (en.isFile) out.push({ path: `${prefix}/${en.name}`, file: await new Promise((ok, ko) => en.file(ok, ko)) });
+      else if (en.isDirectory) out.push(...await walk(en, `${prefix}/${en.name}`));
+    }
+  }
+  return out;
+}
+function folderFromInput(fileList) {
+  const groups = new Map();
+  for (const f of fileList) {
+    const rel = f.webkitRelativePath || f.name;
+    const top = rel.split('/')[0];
+    if (!groups.has(top)) groups.set(top, []);
+    groups.get(top).push({ path: rel, file: f });
+  }
+  for (const [name, entries] of groups) attachFolder({ name, entries });
 }
 function nameClipboardFiles(files) {
   return files.map((f, i) => (f.name && f.name !== 'image.png') ? f
@@ -576,6 +755,7 @@ function openSettings() {
   $('#set-colors').innerHTML = colorButtons(state.me.color);
   $('#settings').showModal();
   renderAccess();
+  renderStorage();
 }
 
 // ---------- Notifications push ----------
@@ -645,9 +825,26 @@ async function accessRows() {
   });
   rows.push({
     title: 'Menu « Partager » d’Android',
-    desc: isAndroid ? 'Envoie une photo, un lien ou un fichier depuis n’importe quelle appli : Partager → Relay.' : 'Disponible uniquement sur Android.',
+    desc: isAndroid ? 'Dans n’importe quelle appli : Partager → Relay. Ça part aussitôt vers les machines cochées dans Relay, ou à tous.' : 'Disponible uniquement sur Android.',
     status: !isAndroid ? ['na', 'Non disponible'] : installed ? ['on', 'Actif'] : ['off', 'Installe l’appli d’abord'],
     control: isAndroid && !installed && state.installPrompt ? { type: 'button', label: 'Installer', run: installApp } : null
+  });
+  if (isDesktop) {
+    const os = desktopOs();
+    const label = { macos: 'Finder', windows: 'Explorateur', linux: 'gestionnaire de fichiers' }[os];
+    rows.push({
+      title: 'Clic droit « Passer le Relay »',
+      desc: `Dans le ${label} : clic droit sur un fichier ou un dossier → Passer le Relay. L’envoi part vers les machines cochées dans Relay, ou à tous.${os === 'macos' ? ' Marche aussi sur du texte sélectionné.' : ''}`,
+      status: localStorage.getItem('relay.contextMenu') === os ? ['on', 'Script téléchargé'] : ['off', 'À installer'],
+      control: { type: 'button', label: 'Installer', run: () => installContextMenu(os) },
+      note: INSTALL_CMD[os],
+      others: Object.keys(INSTALL_CMD).filter((o) => o !== os)
+    });
+  }
+  rows.push({
+    title: 'Dossiers décompressés à la réception',
+    desc: 'showDirectoryPicker' in window ? 'Un dossier reçu est recréé tel quel dans le dossier de ton choix.' : 'Ce navigateur ne sait pas écrire un dossier : les dossiers arrivent en .zip. Chrome ou Edge sur ordinateur le permettent.',
+    status: 'showDirectoryPicker' in window ? ['on', 'Disponible'] : ['na', 'En .zip']
   });
   const notifOn = !!sub && Notification.permission === 'granted';
   rows.push({
@@ -729,6 +926,7 @@ async function renderAccess() {
         <div class="access-title">${esc(r.title)} <span class="status ${r.status[0]}">${esc(r.status[1])}</span></div>
         <div class="muted small">${esc(r.desc)}</div>
         ${r.note ? `<div class="muted small">${esc(r.note)}</div>` : ''}
+        ${r.others ? `<div class="muted small">Mauvais système détecté ? ${r.others.map((o) => `<a href="#" data-os="${o}">${OS_LABEL[o]}</a>`).join(' · ')}</div>` : ''}
       </div>
       <div class="access-ctrl">
         ${r.extra ? `<button type="button" class="secondary small-btn" data-extra="${i}">${esc(r.extra.label)}</button>` : ''}
@@ -737,6 +935,8 @@ async function renderAccess() {
       </div>
     </li>`).join('');
   list.onclick = async (e) => {
+    const osLink = e.target.closest('[data-os]');
+    if (osLink) { e.preventDefault(); installContextMenu(osLink.dataset.os); return; }
     const c = e.target.closest('[data-ctrl]'); const x = e.target.closest('[data-extra]');
     const row = rows[(c || x)?.dataset.ctrl ?? (c || x)?.dataset.extra];
     if (!row) return;
@@ -749,6 +949,22 @@ async function renderAccess() {
   };
 }
 
+const OS_LABEL = { macos: 'macOS', windows: 'Windows', linux: 'Linux' };
+const INSTALL_CMD = {
+  macos: 'Puis, dans le Terminal : bash ~/Downloads/install-relay-macos.sh',
+  windows: 'Puis, dans PowerShell : powershell -ExecutionPolicy Bypass -File "$HOME\\Downloads\\install-relay-windows.ps1"',
+  linux: 'Puis, dans un terminal : bash ~/Téléchargements/install-relay-linux.sh (ou ~/Downloads)'
+};
+function desktopOs() {
+  if (/Windows/i.test(ua)) return 'windows';
+  if (/Macintosh|Mac OS/i.test(ua)) return 'macos';
+  return 'linux';
+}
+function installContextMenu(os) {
+  download(`/api/integrations/${os}`);
+  if (os === desktopOs()) localStorage.setItem('relay.contextMenu', os);
+  toast(`Script téléchargé. ${INSTALL_CMD[os]}`, null, 12000);
+}
 async function installApp() {
   if (!state.installPrompt) { toast(installHelp()); return; }
   state.installPrompt.prompt();
@@ -828,23 +1044,197 @@ function renderPip() {
     </button>`;
 }
 
-// ---------- Partage Android (le service worker a mis le contenu de côté) ----------
+// ---------- Partage Android (envoi direct par le service worker) ----------
+async function restoreStash(cache) {
+  const files = [];
+  for (const req of await cache.keys()) {
+    if (req.url.endsWith('/status')) continue;
+    const res = await cache.match(req);
+    if (req.url.endsWith('/text')) $('#compose-text').value = await res.text();
+    else files.push(new File([await res.blob()], decodeURIComponent(res.headers.get('x-name') || 'fichier'), { type: res.headers.get('content-type') || '' }));
+    await cache.delete(req);
+  }
+  attach(files);
+}
 async function loadShared() {
-  const params = new URLSearchParams(location.search);
-  if (!params.has('shared')) return;
-  history.replaceState(null, '', '/');
-  try {
-    const cache = await caches.open('relay-share');
-    const files = [];
-    for (const req of await cache.keys()) {
-      const res = await cache.match(req);
-      if (req.url.endsWith('/text')) $('#compose-text').value = await res.text();
-      else files.push(new File([await res.blob()], decodeURIComponent(res.headers.get('x-name') || 'fichier'), { type: res.headers.get('content-type') || '' }));
-      await cache.delete(req);
+  const cache = await caches.open('relay-share');
+  const show = async (st) => {
+    if (!st) return;
+    if (st.state === 'sending') toast(`Passage du Relay… (${st.n} élément${st.n > 1 ? 's' : ''})`);
+    if (st.state === 'sent') { toast(`Relay passé ✓ ${selectedNames().length ? 'à ' + selectedNames().join(', ') : 'à tous'}`); await cache.delete('/shared/status'); }
+    if (st.state === 'failed') {
+      await cache.delete('/shared/status');
+      await restoreStash(cache);
+      toast(`Envoi impossible (${st.error || 'erreur'}) : vérifie puis appuie sur Envoyer`);
     }
-    attach(files);
-    toast('Prêt à envoyer : choisis les destinataires puis Envoyer');
-  } catch { /* rien */ }
+  };
+  const bc = new BroadcastChannel('relay-share');
+  bc.onmessage = (e) => show(e.data);
+  const res = await cache.match('/shared/status');
+  if (res) await show(await res.json());
+}
+
+// ---------- Actions demandées depuis une notification ----------
+async function handleRelayAction(p) {
+  const id = p.copy || p.download || p.focus;
+  if (!id) return;
+  setView('box');
+  await refresh().catch(() => {});
+  const it = state.box.find((x) => x.id === id) || state.archive.find((x) => x.id === id);
+  if (!it) { toast('Cet élément n’est plus disponible'); return; }
+  const card = document.querySelector(`[data-card="${id}"]`);
+  card?.scrollIntoView({ block: 'center' });
+  card?.classList.add('highlight');
+  setTimeout(() => card?.classList.remove('highlight'), 2500);
+  if (p.copy) {
+    const btn = card?.querySelector('[data-act="copy"]');
+    if (await runAction(it, 'copy', btn).catch(() => false)) toast('Copié ✓');
+    else toast('Touche l’icône Copier pour finir');
+  } else if (p.download) {
+    const act = it.folder && 'showDirectoryPicker' in window ? 'download' : 'download';
+    runAction(it, act, card?.querySelector(`[data-act="${act}"]`));
+  }
+}
+
+// ---------- Résumé à l'ouverture ----------
+function showSummary() {
+  const since = parseInt(localStorage.getItem('relay.lastVisit') || '0', 10);
+  const fresh = state.box.filter((it) => it.createdAt > since);
+  if (!since || !fresh.length) return;
+  const bySender = new Map();
+  for (const it of fresh) {
+    const k = it.sender.name;
+    if (!bySender.has(k)) bySender.set(k, { color: it.sender.color, kinds: new Map() });
+    const kinds = bySender.get(k).kinds; const kind = kindOf(it).toLowerCase();
+    kinds.set(kind, (kinds.get(kind) || 0) + 1);
+  }
+  const plural = (k, n) => n > 1 ? ({ commande: 'commandes', texte: 'textes', lien: 'liens', image: 'images', fichier: 'fichiers', dossier: 'dossiers' }[k] || k) : k;
+  const lines = [...bySender].map(([name, v]) => `<li><span class="dot" style="background:${esc(v.color)}"></span><strong>${esc(name)}</strong> : ${[...v.kinds].map(([k, n]) => `${n} ${plural(k, n)}`).join(', ')}</li>`).join('');
+  const files = fresh.filter((it) => it.type === 'file' && !it.fileDeleted);
+  $('#summary').innerHTML = `
+    <div class="summary">
+      <div class="summary-head">
+        <strong>Pendant ton absence : ${fresh.length} élément${fresh.length > 1 ? 's' : ''}</strong>
+        <button type="button" class="icon-btn" data-summary="close" aria-label="Fermer le résumé">${ICONS.x}</button>
+      </div>
+      <ul>${lines}</ul>
+      <div class="summary-actions">
+        ${files.length ? `<button type="button" class="secondary small-btn" data-summary="download">Tout télécharger (${files.length})</button>` : ''}
+        <button type="button" class="secondary small-btn" data-summary="done">Tout marquer comme récupéré</button>
+      </div>
+    </div>`;
+  $('#summary').onclick = async (e) => {
+    const b = e.target.closest('[data-summary]'); if (!b) return;
+    if (b.dataset.summary === 'download') {
+      for (const it of files) { download(fileUrl(it, '?take=1')); await new Promise((r) => setTimeout(r, 400)); }
+    }
+    if (b.dataset.summary === 'done') {
+      await Promise.all(fresh.map((it) => api(`/api/items/${it.id}/retrieve`, { method: 'POST' }).catch(() => {})));
+      toast('Tout est marqué comme récupéré');
+    }
+    $('#summary').innerHTML = '';
+  };
+}
+const markVisit = () => localStorage.setItem('relay.lastVisit', String(Date.now()));
+
+// ---------- Notes partagées ----------
+async function loadNotes() {
+  const d = await api('/api/notes');
+  state.notes = d.notes; state.notesLoaded = true;
+  renderNotes();
+}
+function renderNotes() {
+  const list = $('#notes-list');
+  if (!state.notes.length) {
+    list.innerHTML = `<div class="empty">${ICONS.note}<br>Aucune note pour l’instant.<br>Liste de courses, codes Wi-Fi invités, IP utiles…</div>`;
+    return;
+  }
+  const active = document.activeElement?.closest?.('[data-note]')?.dataset.note;
+  // On ne réécrit pas la note en cours d'édition : seules les autres se mettent à jour.
+  const existing = new Map([...list.querySelectorAll('[data-note]')].map((el) => [el.dataset.note, el]));
+  list.querySelector('.empty')?.remove();
+  const ordered = state.notes.map((n) => {
+    if (n.id === active && existing.has(n.id)) return existing.get(n.id);
+    const el = document.createElement('article');
+    el.className = 'note'; el.dataset.note = n.id;
+    el.innerHTML = `
+      <input class="note-title" value="${esc(n.title)}" placeholder="Titre" aria-label="Titre de la note" maxlength="200">
+      <textarea class="note-body" placeholder="Écris ici…" aria-label="Contenu de la note" spellcheck="false">${esc(n.body)}</textarea>
+      <div class="note-foot">
+        <span class="muted small" data-note-meta>${n.updatedBy ? `${esc(n.updatedBy.name)} · ` : ''}${ago(n.updatedAt)}</span>
+        <span class="spacer"></span>
+        <button type="button" class="act" data-note-act="copy" aria-label="Copier le contenu" data-tip="Copier le contenu">${ICONS.copy}</button>
+        <button type="button" class="act" data-note-act="delete" aria-label="Supprimer la note" data-tip="Supprimer la note">${ICONS.trash}</button>
+      </div>`;
+    autosize(el.querySelector('textarea'));
+    return el;
+  });
+  list.replaceChildren(...ordered);
+  ordered.forEach((el) => autosize(el.querySelector('textarea')));
+}
+function autosize(t) { requestAnimationFrame(() => { t.style.height = 'auto'; t.style.height = Math.max(t.scrollHeight, 90) + 'px'; }); }
+const noteTimers = new Map();
+function saveNoteSoon(el) {
+  const id = el.dataset.note;
+  clearTimeout(noteTimers.get(id));
+  el.querySelector('[data-note-meta]').textContent = 'Enregistrement…';
+  noteTimers.set(id, setTimeout(async () => {
+    const title = el.querySelector('.note-title').value; const body = el.querySelector('.note-body').value;
+    try {
+      await api(`/api/notes/${id}`, { method: 'PUT', json: { title, body } });
+      const n = state.notes.find((x) => x.id === id); if (n) { n.title = title; n.body = body; n.updatedAt = Date.now(); n.updatedBy = state.me; }
+      el.querySelector('[data-note-meta]').textContent = 'Enregistré';
+    } catch { el.querySelector('[data-note-meta]').textContent = 'Échec de l’enregistrement'; }
+  }, 600));
+}
+function bindNotes() {
+  $('#note-new').onclick = async () => {
+    const r = await api('/api/notes', { json: { title: '', body: '' } });
+    await loadNotes();
+    document.querySelector(`[data-note="${r.id}"] .note-title`)?.focus();
+  };
+  const list = $('#notes-list');
+  list.addEventListener('input', (e) => {
+    const el = e.target.closest('[data-note]'); if (!el) return;
+    if (e.target.classList.contains('note-body')) autosize(e.target);
+    saveNoteSoon(el);
+  });
+  list.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-note-act]'); if (!b) return;
+    const el = b.closest('[data-note]');
+    if (b.dataset.noteAct === 'copy') { await copyText(el.querySelector('.note-body').value); b.classList.add('ok'); setTimeout(() => b.classList.remove('ok'), 1000); }
+    if (b.dataset.noteAct === 'delete' && confirm('Supprimer cette note pour tous les appareils ?')) {
+      await api(`/api/notes/${el.dataset.note}`, { method: 'DELETE' });
+      await loadNotes();
+    }
+  });
+}
+
+// ---------- Stockage ----------
+async function renderStorage() {
+  const el = $('#storage');
+  try {
+    const s = await api('/api/storage');
+    const pct = s.disk ? Math.min(100, (s.bytes / s.disk.total) * 100) : 0;
+    el.innerHTML = `
+      <div class="storage-line"><strong>${humanSize(s.bytes)}</strong> utilisés par Relay · ${s.files} fichier${s.files > 1 ? 's' : ''} · ${s.items} élément${s.items > 1 ? 's' : ''} dont ${s.pinned} épinglé${s.pinned > 1 ? 's' : ''}</div>
+      ${s.disk ? `<div class="meter" role="img" aria-label="Espace disque"><span style="width:${Math.max(pct, 0.5)}%"></span></div>
+      <div class="muted small">${humanSize(s.disk.free)} libres sur ${humanSize(s.disk.total)} sur le serveur</div>` : ''}
+      <div class="storage-actions">
+        <button type="button" class="secondary small-btn" data-purge="retrieved" ${s.retrievableByAll ? '' : 'disabled'}>Supprimer ce que tout le monde a récupéré (${s.retrievableByAll})</button>
+        <button type="button" class="secondary small-btn" data-purge="files" ${s.files ? '' : 'disabled'}>Supprimer tous les fichiers</button>
+        <button type="button" class="danger small-btn" data-purge="all" ${s.items - s.pinned ? '' : 'disabled'}>Tout vider</button>
+      </div>
+      <div class="muted small">Les éléments épinglés sont toujours conservés.</div>`;
+    el.onclick = async (e) => {
+      const b = e.target.closest('[data-purge]'); if (!b) return;
+      const msg = { retrieved: 'Supprimer les éléments déjà récupérés par tous leurs destinataires ?', files: 'Supprimer tous les fichiers non épinglés, pour tous les appareils ?', all: 'Vider toute l’archive (sauf les épinglés) pour tous les appareils ?' }[b.dataset.purge];
+      if (!confirm(msg)) return;
+      const r = await api('/api/storage/purge', { json: { mode: b.dataset.purge } });
+      toast(`${r.deleted} élément${r.deleted > 1 ? 's' : ''} supprimé${r.deleted > 1 ? 's' : ''}`);
+      renderStorage();
+    };
+  } catch { el.innerHTML = '<div class="muted small">Informations indisponibles.</div>'; }
 }
 
 // ---------- Temps réel ----------
@@ -852,25 +1242,42 @@ function connectEvents() {
   const es = new EventSource('/api/events');
   es.addEventListener('change', () => refresh().catch(() => {}));
   es.addEventListener('devices', () => loadDevices().catch(() => {}));
+  es.addEventListener('notes', (e) => {
+    let by = null; try { by = JSON.parse(e.data).by; } catch {}
+    if (state.notesLoaded && by !== state.me?.id) loadNotes().catch(() => {});
+  });
   es.onopen = () => { state.connected = true; refresh().catch(() => {}); loadDevices().catch(() => {}); };
   es.onerror = () => { state.connected = false; };
 }
 
 // ---------- Démarrage ----------
-async function startApp() {
+async function startApp(defaultTargets) {
   $('#setup').hidden = true; $('#app').hidden = false;
+  if (Array.isArray(defaultTargets)) { state.selected = new Set(defaultTargets); saveSelected(); }
   setView('box');
   await loadDevices();
   await refresh();
   updateNotifBanner(); updatePinBtn(); updatePasteBtn();
   connectEvents();
-  loadShared();
+  const params = Object.fromEntries(new URLSearchParams(location.search));
+  if (location.search) history.replaceState(null, '', '/');
+  if (params.shared) loadShared().catch(() => {});
+  else if (params.from === 'notif') handleRelayAction(params);
+  else showSummary();
+  markVisit();
+  document.addEventListener('visibilitychange', () => { if (document.hidden) markVisit(); });
+  window.addEventListener('pagehide', markVisit);
+  navigator.serviceWorker?.addEventListener('message', (e) => { if (e.data?.relayAction) handleRelayAction(e.data.relayAction); });
   setInterval(() => { if (state.view === 'box') renderBox(); else renderArchive(); }, 60000);
 }
 
 function bindUi() {
   $('#tab-box').onclick = () => setView('box');
   $('#tab-archive').onclick = () => setView('archive');
+  $('#tab-notes').onclick = () => setView('notes');
+  bindNotes();
+  $('#folder-input').addEventListener('change', (e) => { folderFromInput(e.target.files); e.target.value = ''; });
+  $('#folder-tool').hidden = !('webkitdirectory' in document.createElement('input')) || isAndroid || isIOS;
   $('#me-btn').onclick = openSettings;
   $('#settings-close').onclick = () => $('#settings').close();
   $('#pin-btn').onclick = () => openPip().catch(() => toast('Fenêtre épinglée indisponible'));
@@ -882,9 +1289,11 @@ function bindUi() {
   $('#clear-btn').onclick = clearPending;
   $('#composer').addEventListener('submit', (e) => { e.preventDefault(); sendPending(); });
   $('#compose-box').addEventListener('dragover', (e) => e.preventDefault());
-  $('#compose-box').addEventListener('drop', (e) => { if (!prefs.dragDrop) { e.preventDefault(); e.stopPropagation(); attach(e.dataTransfer.files); } });
+  $('#compose-box').addEventListener('drop', (e) => { if (!prefs.dragDrop) { e.preventDefault(); e.stopPropagation(); handleDrop(e.dataTransfer); } });
   $('#targets').addEventListener('click', (e) => { const b = e.target.closest('[data-toggle]'); if (b) toggleTarget(b.dataset.toggle); });
   $('#attachments').addEventListener('click', (e) => {
+    const f = e.target.closest('[data-unfolder]');
+    if (f) { state.pending.folders.splice(parseInt(f.dataset.unfolder, 10), 1); renderPending(); return; }
     const b = e.target.closest('[data-unattach]'); if (!b) return;
     state.pending.files.splice(parseInt(b.dataset.unattach, 10), 1); renderPending();
   });
@@ -955,7 +1364,7 @@ async function boot() {
   try {
     const d = await api('/api/me');
     state.me = d.device;
-    await startApp();
+    await startApp(d.defaultTargets);
   } catch (e) {
     if (e.status === 401) showSetup();
     else { document.body.innerHTML = '<p class="empty">Serveur Relay injoignable.</p>'; }

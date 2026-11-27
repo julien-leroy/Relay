@@ -21,6 +21,7 @@
     <div class="segmented" role="tablist" aria-label="Vue">
       <button type="button" role="tab" id="tab-box" aria-selected="true">Boîte <span class="count" id="box-count"></span></button>
       <button type="button" role="tab" id="tab-archive" aria-selected="false">Archive</button>
+      <button type="button" role="tab" id="tab-notes" aria-selected="false">Notes</button>
     </div>
     <button type="button" class="icon-btn" id="pin-btn" hidden aria-label="Épingler une mini fenêtre au premier plan" title="Épingler au premier plan">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l-1 6 4 3v2H6v-2l4-3zM12 15v6"/></svg>
@@ -41,7 +42,12 @@
             <label class="tool">
               <input type="file" id="file-input" multiple>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.5l-8.5 8.5a5 5 0 0 1-7-7L14 5.5a3.3 3.3 0 0 1 4.7 4.7L10.2 18.7a1.7 1.7 0 0 1-2.4-2.4L15.5 8.6"/></svg>
-              <span>Joindre</span>
+              <span>Fichiers</span>
+            </label>
+            <label class="tool" id="folder-tool">
+              <input type="file" id="folder-input" webkitdirectory multiple>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+              <span>Dossier</span>
             </label>
             <button type="button" class="tool" id="paste-btn" hidden>
               <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="3" width="8" height="4" rx="1"/><path d="M16 5h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2"/></svg>
@@ -72,6 +78,8 @@
         <button type="button" class="icon-btn" id="notif-close" aria-label="Masquer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       </div>
 
+      <div id="summary"></div>
+
       <div class="section-head">
         <h2 id="box-title">Pour toi</h2>
         <span class="muted" id="box-sub"></span>
@@ -90,10 +98,19 @@
           <button type="button" data-filter="all" aria-selected="true">Tout</button>
           <button type="button" data-filter="in" aria-selected="false">Pour moi</button>
           <button type="button" data-filter="sent" aria-selected="false">Par moi</button>
+          <button type="button" data-filter="pinned" aria-selected="false">Épinglés</button>
         </div>
       </div>
       <p class="muted small archive-note" id="archive-note"></p>
       <div id="archive-list"></div>
+    </section>
+
+    <section id="view-notes" class="view" hidden>
+      <div class="notes-head">
+        <p class="muted small">Des notes partagées par tous tes appareils, toujours à jour. Elles ne s'effacent jamais toutes seules.</p>
+        <button type="button" class="primary small-btn" id="note-new">Nouvelle note</button>
+      </div>
+      <div class="notes" id="notes-list"></div>
     </section>
   </main>
 </div>
@@ -136,6 +153,11 @@
       <h3>Accessibilité</h3>
       <p class="muted small">Tout ce que Relay peut faire sur cet appareil. Active ce qui t'est utile, coupe le reste.</p>
       <ul class="access-list" id="access-list"></ul>
+    </section>
+
+    <section class="sheet-section">
+      <h3>Stockage sur le serveur</h3>
+      <div id="storage"></div>
     </section>
 
     <section class="sheet-section">

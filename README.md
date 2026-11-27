@@ -8,14 +8,16 @@
 
 ## Fonctionnalités
 
-- **Un grand bouton Envoyer** : par défaut, tout part dans la benne commune que tous les appareils reçoivent. Sélectionne une ou plusieurs machines en dessous pour cibler l'envoi.
-- **Boîte** par appareil, avec des actions en un clic : copier, télécharger, ouvrir, marquer comme récupéré.
-- **Archive partagée** : tout ce qui a été envoyé, par qui, à qui, et qui l'a récupéré. Chaque élément reste récupérable tant qu'il n'est pas supprimé, avec recherche et filtres.
-- **Conservation de 30 jours**, puis suppression automatique. Les fichiers de plus de 1 Go sont supprimés dès que leurs destinataires les ont récupérés.
-- **Temps réel, notifications, pastille et son** à la réception.
-- **Glisser-déposer et ⌘V / Ctrl+V** n'importe où dans la fenêtre.
-- **Appli installable** (Mac, Windows, Linux, Android), avec partage depuis Android, mini fenêtre de dépôt et fenêtre épinglée au premier plan.
-- **Profil › Accessibilité** : la liste de tout ce que Relay peut faire sur l'appareil en cours, avec son état, pour l'activer ou le couper.
+- **Un grand bouton Envoyer** : par défaut, tout part dans la benne commune. Coche une ou plusieurs machines pour cibler l'envoi.
+- **Clic droit « Passer le Relay »** sur Mac (Finder, et texte sélectionné), Windows (Explorateur, Envoyer vers) et Linux (Nautilus, Nemo, Caja, Dolphin).
+- **Partage Android** : Partager → Relay, et ça part aussitôt.
+- **Dossiers entiers** : compressés à l'envoi, recréés tels quels à la réception (ou en .zip).
+- **Boîte** par appareil : copier, télécharger, ouvrir, épingler, marquer comme récupéré. Aperçu des liens.
+- **Notifications** avec bouton Copier ou Télécharger, et un résumé de ce qui est arrivé pendant ton absence.
+- **Archive partagée** : tout ce qui a été envoyé, par qui, à qui, qui l'a récupéré, avec recherche et filtres.
+- **Notes partagées**, synchronisées en direct entre tous les appareils.
+- **Conservation de 30 jours**, sauf pour les éléments épinglés. Les fichiers de plus de 1 Go sont supprimés dès que leurs destinataires les ont récupérés. Espace disque et ménage dans le profil.
+- **Profil › Accessibilité** : tout ce que Relay peut faire sur l'appareil en cours, avec son état, pour l'activer ou le couper.
 
 ## Démarrage
 
@@ -45,7 +47,9 @@ Sans nom de domaine, utilise `tls internal` et installe le certificat racine de 
 1. Ouvre l'adresse de Relay dans Chrome ou Edge sur chaque appareil, puis donne-lui un nom.
 2. Installe l'appli depuis le navigateur et active les notifications.
 3. Colle ou dépose quelque chose, choisis éventuellement des destinataires, puis **Envoyer**.
-4. Dans **Profil › Accessibilité**, vérifie ce qui est actif sur l'appareil.
+4. Dans **Profil › Accessibilité**, vérifie ce qui est actif et installe le clic droit « Passer le Relay ».
+
+Le clic droit et le partage Android envoient vers les machines cochées dans Relay sur cet appareil, ou à tous si aucune ne l'est.
 
 **Raccourcis** : `⌘/Ctrl+Entrée` envoie · `1`–`9` sélectionne un appareil · `Entrée` récupère le premier élément de la boîte · `Échap` vide la zone d'envoi.
 
